@@ -495,3 +495,63 @@ for (const category of ['management-system', 'product-certification', 'cyber-sec
     }
   });
 }
+
+test('non-binding guidance cannot be saved with unsupported immediate applicability', async () => {
+  const source = {
+    url: 'https://health.ec.europa.eu/latest-updates/guidance_en',
+    title: 'Guidance',
+    date: '2026-11-26',
+    dates: ['2026-11-26'],
+    text: 'The guidance describes technical documentation assessments and is not legally binding.',
+    sha256: 'fixture'
+  };
+  let drafts = 0;
+  let reviews = 0;
+  await assert.rejects(generateCategoryReport('product-certification', '2026-11-30', '', [], {
+    discover: async () => ({reason: 'publisher index', sources: [source]}),
+    ask: async (_, payload) => {
+      const data = JSON.parse(payload);
+      if (data.report) {
+        reviews++;
+        return {report: {supported: true, translationAccurate: true, issues: []}};
+      }
+      drafts++;
+      if (drafts === 2) assert.match(data.previousReview.join(' '), /not legally binding/);
+      return {report: {
+        title: '지침', titleEn: 'Guidance', desc: '문서 평가 안내', descEn: 'Assessment guidance',
+        fullContent: '<p>즉시 적용되는 지침입니다.</p>',
+        fullContentEn: '<p>The guidance is immediately applicable.</p>',
+        sourceQuoteNumber: 1
+      }};
+    }
+  }), /source legal qualification/);
+  assert.equal(drafts, 2);
+  assert.equal(reviews, 0);
+});
+
+test('non-binding guidance with a correctly qualified timeline still undergoes review', async () => {
+  const source = {
+    url: 'https://health.ec.europa.eu/latest-updates/guidance_en',
+    title: 'Guidance', date: '2026-11-26', dates: ['2026-11-26'],
+    text: 'The guidance describes technical documentation assessments and is not legally binding.',
+    sha256: 'fixture'
+  };
+  let reviews = 0;
+  const report = await generateCategoryReport('product-certification', '2026-11-30', '', [], {
+    discover: async () => ({reason: 'publisher index', sources: [source]}),
+    ask: async (_, payload) => {
+      if (JSON.parse(payload).report) {
+        reviews++;
+        return {report: {supported: true, translationAccurate: true, issues: []}};
+      }
+      return {report: {
+        title: '지침', titleEn: 'Guidance', desc: '문서 평가 안내', descEn: 'Assessment guidance',
+        fullContent: '<p>법적 구속력이 없습니다. 별도의 즉시 시행일은 제시하지 않습니다.</p>',
+        fullContentEn: '<p>This guidance is not legally binding. No separate immediate implementation date is specified.</p>',
+        sourceQuoteNumber: 1
+      }};
+    }
+  });
+  assert.equal(reviews, 1);
+  assert.equal(report.sourceVerification.translationAccurate, true);
+});
