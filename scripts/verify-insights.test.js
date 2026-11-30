@@ -460,7 +460,7 @@ for (const category of ['management-system', 'product-certification', 'cyber-sec
       fullContent: '<p>개정 제안에 대한 의견을 받습니다.</p>',
       fullContentEn: '<p>The agency invites comments on a proposed revision.</p>'
     };
-    for (const rejection of ['quote', 'translation']) {
+    for (const rejection of ['quote', 'translation', 'json']) {
       let drafts = 0;
       let reviews = 0;
       const report = await generateCategoryReport(category, '2026-11-09', '', [], {
@@ -477,14 +477,20 @@ for (const category of ['management-system', 'product-certification', 'cyber-sec
             return {report: {supported: true, translationAccurate: true, issues: []}};
           }
           drafts++;
+          if (rejection === 'json' && drafts === 1) {
+            throw Object.assign(new Error('Gemini returned an invalid report JSON'), {code: 'INVALID_REPORT_JSON'});
+          }
           assert.deepEqual(data.sourcePassages, [{number: 1, text: source.text}]);
-          if (drafts === 2) assert.match(data.previousReview.join(' '), rejection === 'quote' ? /verbatim/ : /Korean deadline/);
+          if (drafts === 2) {
+            const expectedFeedback = {quote: /verbatim/, translation: /Korean deadline/, json: /valid JSON/};
+            assert.match(data.previousReview.join(' '), expectedFeedback[rejection]);
+          }
           const sourceQuoteNumber = rejection === 'quote' && drafts === 1 ? 9 : 1;
           return {report: {...candidate, sourceQuoteNumber, sourceQuote: 'Model supplied text must not replace publisher evidence.'}};
         }
       });
       assert.equal(drafts, 2);
-      assert.equal(reviews, rejection === 'quote' ? 1 : 2);
+      assert.equal(reviews, rejection === 'translation' ? 2 : 1);
       assert.equal(report.sourceVerification.translationAccurate, true);
     }
   });

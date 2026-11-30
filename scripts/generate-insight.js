@@ -124,7 +124,7 @@ async function callGemini(systemPrompt, userPrompt, useSearch = true, model = GE
   } catch (e) {
     // Discovery can use API-supplied citations even when the model writes prose.
     if (useSearch && candidate.groundingMetadata?.groundingChunks?.length) return {report:{},grounding:candidate.groundingMetadata};
-    throw new Error('Gemini returned an invalid report JSON');
+    throw Object.assign(new Error('Gemini returned an invalid report JSON'), {code: 'INVALID_REPORT_JSON'});
   }
 }
 
@@ -402,6 +402,9 @@ Recommendations explicitly labelled as analysis are permitted. Check Korean agai
         try {
           report = await draftAndReview(source);
         } catch (error) {
+          if (error.code === 'INVALID_REPORT_JSON') {
+            error.revisionFeedback = ['The previous response was invalid JSON. Return a complete valid JSON object with all required bilingual fields and a valid sourceQuoteNumber.'];
+          }
           if (!error.revisionFeedback) throw error;
           console.warn('  동일 원문으로 초안 보완 후 재검증: ' + error.message);
           report = await draftAndReview(source, error.revisionFeedback);
