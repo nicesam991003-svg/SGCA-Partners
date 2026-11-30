@@ -444,46 +444,48 @@ test('a rejected article falls back to a different verified original without byp
   assert.equal(report.sourceVerification.translationAccurate,true);
 });
 
-test('cybersecurity uses exact numbered passages and requires a fresh review after a correction', async () => {
-  const source = {
-    url: 'https://csrc.nist.gov/News/2026/verified',
-    title: 'Call for comments',
-    date: '2026-11-04',
-    dates: ['2026-11-04'],
-    text: 'The agency invites comments on a proposed revision by December 18, 2026.',
-    sha256: 'fixture'
-  };
-  const candidate = {
-    title: '개정 제안에 대한 의견 수렴', titleEn: 'Call for comments on a proposed revision',
-    desc: '의견 제출 마감은 12월 18일입니다.', descEn: 'Comments are due December 18.',
-    fullContent: '<p>개정 제안에 대한 의견을 받습니다.</p>',
-    fullContentEn: '<p>The agency invites comments on a proposed revision.</p>'
-  };
-  for (const rejection of ['quote', 'translation']) {
-    let drafts = 0;
-    let reviews = 0;
-    const report = await generateCategoryReport('cyber-security', '2026-11-16', '', [], {
-      discover: async () => ({reason: 'publisher index', sources: [source]}),
-      ask: async (_, payload, useSearch) => {
-        assert.equal(useSearch, false);
-        const data = JSON.parse(payload);
-        if (data.report) {
-          reviews++;
-          assert.equal(data.report.sourceQuote, source.text);
-          if (rejection === 'translation' && reviews === 1) {
-            return {report: {supported: true, translationAccurate: false, issues: ['Check the Korean deadline.']}};
+for (const category of ['management-system', 'product-certification', 'cyber-security']) {
+  test(category + ' uses exact numbered passages and requires a fresh review after a correction', async () => {
+    const source = {
+      url: 'https://csrc.nist.gov/News/2026/verified',
+      title: 'Call for comments',
+      date: '2026-11-04',
+      dates: ['2026-11-04'],
+      text: 'The agency invites comments on a proposed revision by December 18, 2026.',
+      sha256: 'fixture'
+    };
+    const candidate = {
+      title: '개정 제안에 대한 의견 수렴', titleEn: 'Call for comments on a proposed revision',
+      desc: '의견 제출 마감은 12월 18일입니다.', descEn: 'Comments are due December 18.',
+      fullContent: '<p>개정 제안에 대한 의견을 받습니다.</p>',
+      fullContentEn: '<p>The agency invites comments on a proposed revision.</p>'
+    };
+    for (const rejection of ['quote', 'translation']) {
+      let drafts = 0;
+      let reviews = 0;
+      const report = await generateCategoryReport(category, '2026-11-09', '', [], {
+        discover: async () => ({reason: 'publisher index', sources: [source]}),
+        ask: async (_, payload, useSearch) => {
+          assert.equal(useSearch, false);
+          const data = JSON.parse(payload);
+          if (data.report) {
+            reviews++;
+            assert.equal(data.report.sourceQuote, source.text);
+            if (rejection === 'translation' && reviews === 1) {
+              return {report: {supported: true, translationAccurate: false, issues: ['Check the Korean deadline.']}};
+            }
+            return {report: {supported: true, translationAccurate: true, issues: []}};
           }
-          return {report: {supported: true, translationAccurate: true, issues: []}};
+          drafts++;
+          assert.deepEqual(data.sourcePassages, [{number: 1, text: source.text}]);
+          if (drafts === 2) assert.match(data.previousReview.join(' '), rejection === 'quote' ? /verbatim/ : /Korean deadline/);
+          const sourceQuoteNumber = rejection === 'quote' && drafts === 1 ? 9 : 1;
+          return {report: {...candidate, sourceQuoteNumber, sourceQuote: 'Model supplied text must not replace publisher evidence.'}};
         }
-        drafts++;
-        assert.deepEqual(data.sourcePassages, [{number: 1, text: source.text}]);
-        if (drafts === 2) assert.match(data.previousReview.join(' '), rejection === 'quote' ? /verbatim/ : /Korean deadline/);
-        const sourceQuoteNumber = rejection === 'quote' && drafts === 1 ? 9 : 1;
-        return {report: {...candidate, sourceQuoteNumber, sourceQuote: 'Model supplied text must not replace publisher evidence.'}};
-      }
-    });
-    assert.equal(drafts, 2);
-    assert.equal(reviews, rejection === 'quote' ? 1 : 2);
-    assert.equal(report.sourceVerification.translationAccurate, true);
-  }
-});
+      });
+      assert.equal(drafts, 2);
+      assert.equal(reviews, rejection === 'quote' ? 1 : 2);
+      assert.equal(report.sourceVerification.translationAccurate, true);
+    }
+  });
+}
