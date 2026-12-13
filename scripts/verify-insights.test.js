@@ -24,6 +24,20 @@ test('management discovery reaches recent news after pinned older highlights', a
   assert.deepEqual(result.sources.map(s=>s.url),[links[7]]);
 });
 
+test('no new source in official lists retains the failed supplementary search warning', async () => {
+  const notice='https://committee.iso.org/sites/tc176/home/news/content-left-area/news-and-updates/old.html';
+  const ukas='https://www.ukas.com/resources/latest-news/old/';
+  const discovery=await discoverSources({category:'management-system',today:'2026-12-14',log:{warn(){}},
+    search:async()=>{throw Object.assign(new Error('rate limited'),{status:429});},
+    fetchImpl:async url=>new Response([notice,ukas].includes(url)?'<title>Old official notice</title><meta property="article:published_time" content="2026-01-01"><main>'+'Older management system news. '.repeat(12)+'</main>':'<a href="'+(url.includes('ukas.com')?ukas:notice)+'">Notice</a>',{headers:{'content-type':'text/html'}})
+  });
+  assert.equal(discovery.reason,'no-new-verified-source-in-checked-lists');
+  assert.match(discovery.searchWarning,/HTTP 429/);
+  const report=await generateCategoryReport('management-system','2026-12-14','',[],{discover:async()=>discovery});
+  assert.equal(report.skip,true);
+  assert.equal(report.searchWarning,discovery.searchWarning);
+});
+
 test('writer-added implications cannot reach source review or storage', async () => {
   const source = {url:'https://digital-strategy.ec.europa.eu/en/news/ai-challenge',title:'AI challenge',date:'2026-12-11',dates:['2026-12-11'],text:'The Commission has launched a challenge to develop AI-assisted vulnerability remediation solutions.',sha256:'fixture'};
   let reviews = 0;

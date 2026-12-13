@@ -367,7 +367,7 @@ ${config.layout}`;
       config.additionalRoleInfo + '\nApproved publishers:\n' + config.sources + '\n' + userPrompt)
   };
   const result = await discover(discoveryOptions);
-  if (!result.sources.length) return {skip:true,reason:result.reason};
+  if (!result.sources.length) return {skip:true,reason:result.reason,...(result.searchWarning ? {searchWarning:result.searchWarning} : {})};
   let discoveryIncomplete = Boolean(result.incomplete);
   const draftAndReview = async (source, feedback) => {
     const sourceText = source.text.slice(0, 60000);
@@ -593,7 +593,7 @@ async function main() {
     try {
       const report = await generateCategoryReport(categoryKey, today, existingContext, existingReports.map(r => r.link));
       if (report.skip === true) {
-        results.push({ label: config.label, outcome: 'no-candidate', reason: report.reason });
+        results.push({ label: config.label, outcome: 'no-candidate', reason: report.reason, searchWarning:report.searchWarning });
       } else {
         const { id: docId, created } = await saveToFirestore(report);
         existingReports.push({ title: report.title, link: report.link });
@@ -633,6 +633,11 @@ async function main() {
       const reason = noCandidateLabels[result.reason] || '검증 가능한 새 원문을 확인하지 못함';
       console.log(`⏭️ [${result.label}] ${reason}`);
       summary.push(`- ${result.label}: ${reason}`);
+      if (result.searchWarning) {
+        const warning = `${result.label}: ${result.searchWarning}. 위 결과는 직접 확인한 공식 목록 범위이며, 전체 지정 기관에 새 소식이 없다는 뜻이 아닙니다.`;
+        console.warn('::warning::' + warning);
+        summary.push('  - 주의: ' + warning);
+      }
     }
   }
   for (const label of errors) summary.push(`- ${label}: 실패 — 생성 단계 로그 확인`);

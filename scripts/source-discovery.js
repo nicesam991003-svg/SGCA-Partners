@@ -126,6 +126,7 @@ async function discoverSources({category, today, existingLinks = [], search, onl
     return [...candidates.values()];
   };
   let searchEmpty = false;
+  let searchWarning;
   if (!onlyOfficial) try {
     const discovery = await search();
     const links = groundedLinks(discovery);
@@ -135,6 +136,7 @@ async function discoverSources({category, today, existingLinks = [], search, onl
     if (sources.length) return {sources, reason:'grounded'};
   } catch (error) {
     unverifiable++;
+    searchWarning = Number.isInteger(error.status) ? `추가 AI 검색 실패(HTTP ${error.status})` : '추가 AI 검색을 확인하지 못함';
     log.warn('  검색 확인 실패: ' + error.message);
   }
   const indexes = officialIndexes(category, today);
@@ -172,7 +174,7 @@ async function discoverSources({category, today, existingLinks = [], search, onl
   const sources = await verify(lists.flat(), category === 'management-system' ? 32 : 10, false);
   if (sources.length) return {sources, reason:'publisher index', incomplete:unverifiable > 0};
   if (unverifiable) throw new Error('Discovery incomplete: search or official source verification failed');
-  return {sources:[], reason:indexCount ? 'no-new-verified-source-in-checked-lists' : searchEmpty ? 'search-returned-no-candidate' : 'no-new-verified-source'};
+  return {sources:[], reason:indexCount ? 'no-new-verified-source-in-checked-lists' : searchEmpty ? 'search-returned-no-candidate' : 'no-new-verified-source', ...(searchWarning ? {searchWarning} : {})};
 }
 
 module.exports = { discoverSources, groundedLinks, publisherLinks };
