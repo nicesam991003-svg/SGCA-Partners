@@ -89,9 +89,10 @@ function getTodayKST() {
 // ─────────────────────────────────────────
 // 4. Gemini API 호출 함수
 // ─────────────────────────────────────────
-// This project's free tier provides Search grounding for the 2.5 family, but
-// not for 3.x. Text generation and grounded discovery must use separate models.
-const GEMINI_SEARCH_MODEL = 'gemini-2.5-flash-lite';
+// Search grounding requires a paid tier for this supported model. Legacy 2.5
+// models can be listed in quota dashboards while returning 404 for this key.
+// Keep search configuration distinct from text generation and verify live access.
+const GEMINI_SEARCH_MODEL = 'gemini-3.1-flash-lite';
 const GEMINI_TEXT_MODEL = 'gemini-3.1-flash-lite';
 const reportFields = ['titleEn','title','descEn','desc','fullContentEn','fullContent'];
 const REPORT_SCHEMA = {
@@ -126,7 +127,7 @@ async function callGemini(systemPrompt, userPrompt, useSearch = true, model = us
       contents: [
         { role: 'user', parts: [{ text: userPrompt }] }
       ],
-      ...(useSearch ? { tools: [{ googleSearch: {} }] } : {
+      ...(useSearch ? { tools: [{ googleSearch: {} }], generationConfig:{maxOutputTokens:4096} } : {
         generationConfig:{responseMimeType:'application/json',maxOutputTokens:16384,...(schema ? {responseJsonSchema:schema} : {})}
       })
     }
@@ -140,13 +141,20 @@ async function callGemini(systemPrompt, userPrompt, useSearch = true, model = us
     const headerMs = headerDelay == null ? 0 : /^\d+$/.test(headerDelay)
       ? Number(headerDelay) * 1000 : Math.max(0, Date.parse(headerDelay) - Date.now());
     const quota = details.find(detail => detail['@type']?.endsWith('/google.rpc.QuotaFailure'));
+    const providerMessage = String(res.body.error?.message || '');
+    const permanentSearchLimit = useSearch && (
+      (quota?.violations || []).some(violation => Number(violation.quotaValue) === 0 && violation.quotaValue != null) ||
+      /(?:limit|quota)\s*[:=]\s*0\b/i.test(providerMessage) ||
+      /(?:grounding|google search)[\s\S]{0,160}(?:not available|not supported)[\s\S]{0,80}free|free[\s\S]{0,80}(?:grounding|google search)[\s\S]{0,80}(?:not available|not supported)/i.test(providerMessage)
+    );
     // Log only metric identifiers, never provider error messages or credentials.
     const metrics = (quota?.violations || []).flatMap(v => [v.quotaMetric, v.quotaId]).filter(v =>
       typeof v === 'string' && /^[a-zA-Z0-9_./-]{1,160}$/.test(v));
     throw Object.assign(new Error(`Gemini API Error (${res.status}, ${useSearch ? 'search' : 'text'}, model ${model})`), {
       status: res.status,
       retryAfterMs: Math.max(retrySeconds ? Number(retrySeconds[1]) * 1000 : 0, Number.isFinite(headerMs) ? headerMs : 0),
-      quotaMetrics: metrics
+      quotaMetrics: metrics,
+      permanentSearchLimit
     });
   }
 
@@ -179,6 +187,10 @@ async function callGeminiWithRetry(systemPrompt, userPrompt, useSearch = true, d
       return await call(systemPrompt, userPrompt, useSearch, model, deps.schema);
     } catch (error) {
       if (![429,500,502,503,504].includes(error.status) || attempt === backoff.length) throw error;
+      if (useSearch && error.permanentSearchLimit) {
+        log.warn('  Search grounding is unavailable for the current plan or has a zero quota; changing the billing tier or quota is required.');
+        throw error;
+      }
       const metrics = error.quotaMetrics || [];
       if (metrics.length) log.warn('  Gemini 제한 지표: ' + metrics.join(', '));
       // A daily quota cannot recover in a minute. Discovery can still use official indexes.

@@ -63,7 +63,7 @@ test('Gemini retries honor provider cooldowns and keep search grounding enabled'
     }
   });
   assert.deepEqual(waits, [45000,60000]);
-  assert.ok(calls.every(c => c.search && c.model === 'gemini-2.5-flash-lite'));
+  assert.ok(calls.every(c => c.search && c.model === 'gemini-3.1-flash-lite'));
   assert.equal(result.report.skip, true);
 });
 
@@ -75,7 +75,7 @@ test('search access verification requires actual search queries and citations, n
     assert.equal(search,true);
     return {report:{sourceTitle:'Official release'},grounding:{webSearchQueries:['site:csrc.nist.gov/News'],groundingChunks:[{web:{uri:'https://csrc.nist.gov/News/2026/release'}}]}};
   },'2026-12-14');
-  assert.deepEqual(result,{model:'gemini-2.5-flash-lite',queries:1,citations:1});
+  assert.deepEqual(result,{model:'gemini-3.1-flash-lite',queries:1,citations:1});
 });
 
 test('writing uses the text model and carries the output schema through retries', async () => {
@@ -112,6 +112,7 @@ test('a verified official source is discovered without depending on AI search', 
 test('daily quotas and permanent authorization errors are not retried', async () => {
   for (const error of [
     Object.assign(new Error('quota'), {status:429, quotaMetrics:['GenerateRequestsPerDayPerProjectPerModel']}),
+    Object.assign(new Error('search unavailable on current plan'), {status:429, permanentSearchLimit:true}),
     Object.assign(new Error('denied'), {status:403})
   ]) {
     let calls = 0;
@@ -121,6 +122,29 @@ test('daily quotas and permanent authorization errors are not retried', async ()
     }), e=>e===error);
     assert.equal(calls, 1);
   }
+});
+
+test('zero search quotas are classified without exposing provider messages', async t => {
+  const {EventEmitter}=require('node:events');
+  const https=require('node:https');
+  const {callGemini}=require('./generate-insight');
+  t.mock.method(https,'request',(_,receive)=>{
+    const request=new EventEmitter();
+    request.setTimeout=()=>{};request.write=()=>{};
+    request.end=()=>{
+      const response=new EventEmitter();response.statusCode=429;response.headers={};receive(response);
+      response.emit('data',Buffer.from(JSON.stringify({error:{message:'Google Search grounding is not available on free tier; key=DO_NOT_LOG_THIS',details:[{'@type':'type.googleapis.com/google.rpc.QuotaFailure',violations:[{quotaValue:'0',quotaMetric:'grounded_requests'}]}]}})));
+      response.emit('end');
+    };
+    return request;
+  });
+  await assert.rejects(callGemini('system','prompt',true),error=>{
+    assert.equal(error.permanentSearchLimit,true);
+    assert.deepEqual(error.quotaMetrics,['grounded_requests']);
+    assert.equal(JSON.stringify(error).includes('DO_NOT_LOG_THIS'),false);
+    assert.equal(error.message.includes('DO_NOT_LOG_THIS'),false);
+    return true;
+  });
 });
 
 test('a dated official FSCA announcement verifies its linked section without borrowing other page dates', async () => {
