@@ -10,6 +10,33 @@ const { reportValues, savePayload } = require('../js/admin-editor');
 const { isAdministrator } = require('../js/admin-auth');
 const page = '<html><head><title>NIST publishes OT guide</title><meta property="article:published_time" content="2026-10-09"></head><main>' + 'NIST publishes new guidance for securing operational technology systems. '.repeat(5) + '</main></html>';
 
+test('management discovery reaches recent news after pinned older highlights', async () => {
+  const base = 'https://www.ukas.com/resources/latest-news/';
+  const links = Array.from({length:8},(_,i)=>base+'notice-'+i+'/');
+  const result = await discoverSources({
+    category:'management-system',today:'2026-12-14',onlyOfficial:true,log:{warn(){}},
+    fetchImpl:async url => new Response(url === base ? links.map(link=>'<a href="'+link+'">Notice</a>').join('') :
+      url === links[7] ? '<title>Latest accreditation news</title><meta property="article:published_time" content="2026-12-11"><main>'+ 'An official update about management system accreditation. '.repeat(6)+'</main>' :
+      url.startsWith(base) ? '<title>Older news</title><meta property="article:published_time" content="2026-03-01"><main>'+ 'An older official article. '.repeat(12)+'</main>' :
+      '<a href="https://committee.iso.org/sites/tc176/home/news/content-left-area/news-and-updates/old.html">Older notice</a>',
+      {headers:{'content-type':'text/html'}})
+  });
+  assert.deepEqual(result.sources.map(s=>s.url),[links[7]]);
+});
+
+test('writer-added implications cannot reach source review or storage', async () => {
+  const source = {url:'https://digital-strategy.ec.europa.eu/en/news/ai-challenge',title:'AI challenge',date:'2026-12-11',dates:['2026-12-11'],text:'The Commission has launched a challenge to develop AI-assisted vulnerability remediation solutions.',sha256:'fixture'};
+  let reviews = 0;
+  await assert.rejects(generateCategoryReport('cyber-security','2026-12-14','',[],{
+    discover:async()=>({reason:'publisher index',sources:[source]}),
+    ask:async(_,payload)=>{
+      if (JSON.parse(payload).report) { reviews++; return {report:{supported:true,translationAccurate:true,issues:[]}}; }
+      return {report:{title:'AI 챌린지',titleEn:'AI challenge',desc:'취약점 대응 기술 개발',descEn:'Developing vulnerability remediation solutions',fullContent:'<h4>국내 기업 시사점 및 대응 권고</h4><p>향후 기술 표준이 됩니다.</p>',fullContentEn:'<h4>Implications and Recommendations</h4><p>These solutions will become future standards.</p>',sourceQuoteNumber:1}};
+    }
+  }),/No report passed generation and review/);
+  assert.equal(reviews,0);
+});
+
 test('Gemini retries honor provider cooldowns and keep search grounding enabled', async () => {
   const waits = [];
   const calls = [];
@@ -22,7 +49,7 @@ test('Gemini retries honor provider cooldowns and keep search grounding enabled'
     }
   });
   assert.deepEqual(waits, [45000,60000]);
-  assert.ok(calls.every(c => c.search && c.model === 'gemini-2.5-flash'));
+  assert.ok(calls.every(c => c.search && c.model === 'gemini-3.1-flash-lite'));
   assert.equal(result.report.skip, true);
 });
 

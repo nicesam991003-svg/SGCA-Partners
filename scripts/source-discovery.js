@@ -115,7 +115,11 @@ async function discoverSources({category, today, existingLinks = [], search, onl
       // Grounding links, list links and attachments can all lead to the same publisher.
       for (const url of unique) resolved.push(await inspect(url));
     } else {
-      resolved.push(...await Promise.all(unique.map(inspect)));
+      // Some lists put several pinned highlights before their chronological news.
+      // Inspect the bounded candidate set in small batches instead of stopping at highlights.
+      for (let offset = 0; offset < unique.length; offset += 4) {
+        resolved.push(...await Promise.all(unique.slice(offset, offset + 4).map(inspect)));
+      }
     }
     const candidates = new Map();
     for (const source of resolved.filter(Boolean)) if (!candidates.has(source.url)) candidates.set(source.url, source);
@@ -158,14 +162,14 @@ async function discoverSources({category, today, existingLinks = [], search, onl
         if (eligible.length < links.length) log.info?.(`  공식 목록에서 이미 등록됐거나 기간이 지난 원문 ${links.length - eligible.length}건을 요청 전에 제외`);
         return eligible.slice(0, 4);
       }
-      return links.slice(0, 4);
+      return links.slice(0, category === 'management-system' ? 16 : 4);
     } catch (error) {
       unverifiable++;
       log.warn('  공식 목록 확인 실패: ' + new URL(index.url).hostname + ' — ' + error.message);
       return [];
     }
   }));
-  const sources = await verify(lists.flat(), 10, false);
+  const sources = await verify(lists.flat(), category === 'management-system' ? 32 : 10, false);
   if (sources.length) return {sources, reason:'publisher index', incomplete:unverifiable > 0};
   if (unverifiable) throw new Error('Discovery incomplete: search or official source verification failed');
   return {sources:[], reason:indexCount ? 'no-new-verified-source-in-checked-lists' : searchEmpty ? 'search-returned-no-candidate' : 'no-new-verified-source'};
