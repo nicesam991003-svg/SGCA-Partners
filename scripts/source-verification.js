@@ -68,7 +68,7 @@ function publicationDates(html) {
   return [...dates];
 }
 async function requestPublisher(url, fetchImpl, accept, redirect) {
-  const backoff = [2000, 5000];
+  const backoff = [2000, 5000, 15000];
   for (let attempt = 0; ; attempt++) {
     const response = await fetchImpl(url, {
       redirect, signal: AbortSignal.timeout(20000),

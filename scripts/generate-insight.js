@@ -44,7 +44,7 @@ function httpsRequest(method, hostname, path, headers, body) {
         res.on('data', c => chunks.push(c));
         res.on('end', () => {
           const raw = Buffer.concat(chunks).toString('utf8');
-          try { resolve({ status: res.statusCode, body: JSON.parse(raw) }); }
+          try { resolve({ status: res.statusCode, body: JSON.parse(raw), headers: res.headers }); }
           catch (e) { reject(Object.assign(new Error(`Invalid JSON response (HTTP ${res.statusCode})`), {status:res.statusCode})); }
         });
       }
@@ -107,7 +107,21 @@ async function callGemini(systemPrompt, userPrompt, useSearch = true, model = GE
   );
 
   if (res.status !== 200) {
-    throw Object.assign(new Error(`Gemini API Error (${res.status})`), {status:res.status});
+    const details = res.body.error?.details || [];
+    const retryInfo = details.find(detail => detail['@type']?.endsWith('/google.rpc.RetryInfo'));
+    const retrySeconds = /^(\d+(?:\.\d+)?)s$/.exec(retryInfo?.retryDelay || '');
+    const headerDelay = res.headers?.['retry-after'];
+    const headerMs = headerDelay == null ? 0 : /^\d+$/.test(headerDelay)
+      ? Number(headerDelay) * 1000 : Math.max(0, Date.parse(headerDelay) - Date.now());
+    const quota = details.find(detail => detail['@type']?.endsWith('/google.rpc.QuotaFailure'));
+    // Log only metric identifiers, never provider error messages or credentials.
+    const metrics = (quota?.violations || []).flatMap(v => [v.quotaMetric, v.quotaId]).filter(v =>
+      typeof v === 'string' && /^[a-zA-Z0-9_./-]{1,160}$/.test(v));
+    throw Object.assign(new Error(`Gemini API Error (${res.status})`), {
+      status: res.status,
+      retryAfterMs: Math.max(retrySeconds ? Number(retrySeconds[1]) * 1000 : 0, Number.isFinite(headerMs) ? headerMs : 0),
+      quotaMetrics: metrics
+    });
   }
 
   const candidate = res.body.candidates?.[0];
@@ -128,15 +142,26 @@ async function callGemini(systemPrompt, userPrompt, useSearch = true, model = GE
   }
 }
 
-async function callGeminiWithRetry(systemPrompt, userPrompt, useSearch = true) {
-  try {
-    return await callGemini(systemPrompt, userPrompt, useSearch);
-  } catch (error) {
-    if (![429,500,502,503,504].includes(error.status)) throw error;
-    const model = useSearch ? GEMINI_PRIMARY_MODEL : GEMINI_TEXT_FALLBACK;
-    console.warn(`  Gemini 일시적 오류, ${model}로 재시도: ${error.message}`);
-    await sleep(5000);
-    return callGemini(systemPrompt, userPrompt, useSearch, model);
+async function callGeminiWithRetry(systemPrompt, userPrompt, useSearch = true, deps = {}) {
+  const call = deps.call || callGemini;
+  const wait = deps.wait || sleep;
+  const log = deps.log || console;
+  const backoff = useSearch ? [30000, 60000] : [5000, 15000];
+  for (let attempt = 0; ; attempt++) {
+    const model = useSearch || attempt === 0 ? GEMINI_PRIMARY_MODEL : GEMINI_TEXT_FALLBACK;
+    try {
+      return await call(systemPrompt, userPrompt, useSearch, model);
+    } catch (error) {
+      if (![429,500,502,503,504].includes(error.status) || attempt === backoff.length) throw error;
+      const metrics = error.quotaMetrics || [];
+      if (metrics.length) log.warn('  Gemini 제한 지표: ' + metrics.join(', '));
+      // A daily quota cannot recover in a minute. Discovery can still use official indexes.
+      if (useSearch && error.status === 429 && metrics.some(metric => /per_day|perday/i.test(metric))) throw error;
+      const delay = Math.max(backoff[attempt], error.retryAfterMs || 0);
+      if (delay > 120000) throw error;
+      log.warn(`  Gemini 일시적 오류 (${error.status}), ${delay / 1000}초 후 재시도 ${attempt + 1}/${backoff.length}`);
+      await wait(delay);
+    }
   }
 }
 
@@ -321,6 +346,7 @@ ${config.layout}`;
   };
   const result = await discover(discoveryOptions);
   if (!result.sources.length) return {skip:true,reason:result.reason};
+  let discoveryIncomplete = Boolean(result.incomplete);
   const draftAndReview = async (source, feedback) => {
     const sourceText = source.text.slice(0, 60000);
     const sourceData = { today, category: categoryKey, url: source.url, title: source.title, publicationDate: source.date, sourceIsAttachment: Boolean(source.attachmentUrl) };
@@ -345,7 +371,7 @@ Do not include hyperlinks in HTML.`, JSON.stringify({
       ...(feedback ? {previousReview: feedback} : {})
     }), false);
     const report = generated.report;
-    if (report?.skip === true) throw new Error('Publisher article is unsuitable for this category or insufficient');
+    if (report?.skip === true) throw Object.assign(new Error('Publisher article is unsuitable for this category or insufficient'), {code: 'UNSUITABLE_SOURCE'});
     if (!report || typeof report !== 'object') throw new Error('Invalid report object');
     // Source identity comes from the publisher, independently of model wording.
     report.link = source.url;
@@ -430,7 +456,7 @@ Recommendations explicitly labelled as analysis are permitted. Check Korean agai
         console.log(`  ✅ 생성 및 출처 검증 완료: "${report.title}"`);
         return report;
       } catch (error) {
-        lastError = error;
+        if (error.code !== 'UNSUITABLE_SOURCE') lastError = error;
         console.warn('  후보 작성·검증 실패: ' + error.message);
         if ([429,500,502,503,504].includes(error.status)) throw error;
       }
@@ -440,10 +466,14 @@ Recommendations explicitly labelled as analysis are permitted. Check Korean agai
   const first = await attemptSources(result);
   if (first) return first;
   if (result.reason === 'grounded') {
-    const fallback = await attemptSources(await discover({...discoveryOptions,onlyOfficial:true}));
+    const fallbackResult = await discover({...discoveryOptions,onlyOfficial:true});
+    discoveryIncomplete ||= Boolean(fallbackResult.incomplete);
+    const fallback = await attemptSources(fallbackResult);
     if (fallback) return fallback;
   }
-  throw new Error('No report passed generation and review: ' + (lastError?.message || 'no eligible article'));
+  if (lastError) throw new Error('No report passed generation and review: ' + lastError.message);
+  if (discoveryIncomplete) throw new Error('Discovery incomplete: some official sources could not be verified');
+  return {skip:true, reason:'no-relevant-verified-source'};
 }
 
 // ─────────────────────────────────────────
@@ -560,7 +590,8 @@ async function main() {
   const noCandidateLabels = {
     'no-new-verified-source-in-checked-lists': '확인한 공식 목록에서 기간 내 미등록 원문을 찾지 못함',
     'search-returned-no-candidate': '검색에서 후보를 찾지 못함',
-    'no-new-verified-source': '검색에서 기간 내 미등록 원문을 확인하지 못함'
+    'no-new-verified-source': '검색에서 기간 내 미등록 원문을 확인하지 못함',
+    'no-relevant-verified-source': '확인한 원문 중 분야에 맞는 신규 소식을 찾지 못함'
   };
   const summary = [];
   for (const result of results) {
@@ -587,5 +618,5 @@ async function main() {
   const count = results.filter(r => r.outcome === 'draft').length;
   console.log(count ? `\n초안 ${count}건 저장 완료. 관리자 모드에서 검토 후 게시하세요.` : '\n저장된 초안 0건.');
 }
-module.exports = { generateCategoryReport, saveToFirestore, callGemini, validateApiConfiguration };
+module.exports = { generateCategoryReport, saveToFirestore, callGemini, callGeminiWithRetry, validateApiConfiguration };
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });

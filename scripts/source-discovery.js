@@ -88,7 +88,8 @@ async function discoverSources({category, today, existingLinks = [], search, onl
         return source && {...source, date};
       } catch (error) {
         unverifiable++;
-        log.warn('  원문 후보 검증 실패: ' + error.message);
+        const location = URL.canParse(url) ? new URL(url) : null;
+        log.warn('  원문 후보 검증 실패: ' + error.message + ' — ' + (location ? location.hostname + location.pathname : 'invalid URL'));
         return null;
       }
     };
@@ -143,7 +144,7 @@ async function discoverSources({category, today, existingLinks = [], search, onl
     }
   }));
   const sources = await verify(lists.flat(), 10, false);
-  if (sources.length) return {sources, reason:'publisher index'};
+  if (sources.length) return {sources, reason:'publisher index', incomplete:unverifiable > 0};
   if (unverifiable) throw new Error('Discovery incomplete: search or official source verification failed');
   return {sources:[], reason:indexCount ? 'no-new-verified-source-in-checked-lists' : searchEmpty ? 'search-returned-no-candidate' : 'no-new-verified-source'};
 }

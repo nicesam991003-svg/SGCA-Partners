@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { discoverSources } = require('./source-discovery');
-const { generateCategoryReport } = require('./generate-insight');
+const { generateCategoryReport, callGeminiWithRetry } = require('./generate-insight');
 const { makeSnapshot, selectLatestInsights, getInsightSourceLink, loadInsightSnapshot, loadInsightDocument, verifiedPublishedCopy } = require('../js/insight-data');
 const { publishedDocuments } = require('./build-site');
 const { allowedUrl, fetchSource, verifyEvidence, publicationDates } = require('./source-verification');
@@ -9,6 +9,47 @@ const { saveToFirestore, validateApiConfiguration } = require('./generate-insigh
 const { reportValues, savePayload } = require('../js/admin-editor');
 const { isAdministrator } = require('../js/admin-auth');
 const page = '<html><head><title>NIST publishes OT guide</title><meta property="article:published_time" content="2026-10-09"></head><main>' + 'NIST publishes new guidance for securing operational technology systems. '.repeat(5) + '</main></html>';
+
+test('Gemini retries honor provider cooldowns and keep search grounding enabled', async () => {
+  const waits = [];
+  const calls = [];
+  const result = await callGeminiWithRetry('system', 'prompt', true, {
+    log: {warn(){}}, wait: async ms => waits.push(ms),
+    call: async (_, __, search, model) => {
+      calls.push({search, model});
+      if (calls.length < 3) throw Object.assign(new Error('rate limited'), {status:429, retryAfterMs:45000});
+      return {report:{skip:true}};
+    }
+  });
+  assert.deepEqual(waits, [45000,60000]);
+  assert.ok(calls.every(c => c.search && c.model === 'gemini-2.5-flash'));
+  assert.equal(result.report.skip, true);
+});
+
+test('daily quotas and permanent authorization errors are not retried', async () => {
+  for (const error of [
+    Object.assign(new Error('quota'), {status:429, quotaMetrics:['GenerateRequestsPerDayPerProjectPerModel']}),
+    Object.assign(new Error('denied'), {status:403})
+  ]) {
+    let calls = 0;
+    await assert.rejects(callGeminiWithRetry('system','prompt',true,{
+      log:{warn(){}}, wait:async()=>assert.fail('must not wait'),
+      call:async()=>{calls++;throw error;}
+    }), e=>e===error);
+    assert.equal(calls, 1);
+  }
+});
+
+test('irrelevant articles never hide incomplete source retrieval', async () => {
+  for (const incomplete of [false,true]) {
+    const run = generateCategoryReport('cyber-security','2026-12-13','',[],{
+      discover:async()=>({reason:'publisher index',sources:[{url:'https://csrc.nist.gov/News/2026/fixture',title:'Forum',date:'2026-12-03',text:'An unrelated forum about public policy.'}],incomplete}),
+      ask:async()=>({report:{skip:true}})
+    });
+    if (incomplete) await assert.rejects(run,/Discovery incomplete/);
+    else assert.deepEqual(await run,{skip:true,reason:'no-relevant-verified-source'});
+  }
+});
 
 test('generator rejects a public Firebase key used as the Gemini secret without exposing key values', () => {
   const env = { GEMINI_API_KEY: 'private-gemini-example', FIREBASE_API_KEY: 'firebase-example', FIREBASE_PROJECT_ID: 'project-example' };
