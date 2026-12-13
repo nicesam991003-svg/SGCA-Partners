@@ -10,6 +10,10 @@ on:
         description: 'Verify authenticated Firestore read without generating reports'
         type: boolean
         default: true
+      verify_search:
+        description: 'Verify actual Google Search queries and citations before continuing'
+        type: boolean
+        default: false
       category:
         description: 'Category to generate when verify_only is off'
         type: choice
@@ -56,6 +60,13 @@ jobs:
           project_id: sgca-platform-7abbc
           workload_identity_provider: projects/1076998535653/locations/global/workloadIdentityPools/sgca-github/providers/github
           service_account: sgca-insight-generator@sgca-platform-7abbc.iam.gserviceaccount.com
+
+      - name: Verify AI search access and grounding
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_search
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FIREBASE_PROJECT_ID: sgca-platform-7abbc
+        run: node scripts/generate-insight.js --verify-search
 
       - name: Generate and save draft insight
         if: github.event_name != 'workflow_dispatch' || !inputs.verify_only

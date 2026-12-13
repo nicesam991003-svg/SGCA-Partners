@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { discoverSources } = require('./source-discovery');
-const { generateCategoryReport, callGeminiWithRetry } = require('./generate-insight');
+const { generateCategoryReport, callGeminiWithRetry, verifySearchAccess } = require('./generate-insight');
 const { makeSnapshot, selectLatestInsights, getInsightSourceLink, loadInsightSnapshot, loadInsightDocument, verifiedPublishedCopy } = require('../js/insight-data');
 const { publishedDocuments } = require('./build-site');
 const { allowedUrl, fetchSource, verifyEvidence, publicationDates } = require('./source-verification');
@@ -63,8 +63,19 @@ test('Gemini retries honor provider cooldowns and keep search grounding enabled'
     }
   });
   assert.deepEqual(waits, [45000,60000]);
-  assert.ok(calls.every(c => c.search && c.model === 'gemini-3.1-flash-lite'));
+  assert.ok(calls.every(c => c.search && c.model === 'gemini-2.5-flash-lite'));
   assert.equal(result.report.skip, true);
+});
+
+test('search access verification requires actual search queries and citations, not just model prose', async () => {
+  for (const grounding of [{},{webSearchQueries:['query']},{groundingChunks:[{web:{uri:'https://csrc.nist.gov/News/2026/release'}}]}]) {
+    await assert.rejects(verifySearchAccess(async()=>({report:{sourceTitle:'Claimed title'},grounding}),'2026-12-14'),/lacked search queries or publisher citations/);
+  }
+  const result=await verifySearchAccess(async(_,__,search)=>{
+    assert.equal(search,true);
+    return {report:{sourceTitle:'Official release'},grounding:{webSearchQueries:['site:csrc.nist.gov/News'],groundingChunks:[{web:{uri:'https://csrc.nist.gov/News/2026/release'}}]}};
+  },'2026-12-14');
+  assert.deepEqual(result,{model:'gemini-2.5-flash-lite',queries:1,citations:1});
 });
 
 test('writing uses the text model and carries the output schema through retries', async () => {
