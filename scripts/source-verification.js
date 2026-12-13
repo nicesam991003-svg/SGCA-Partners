@@ -169,16 +169,32 @@ async function readCommissionPdf(url, fetchImpl) {
   }
 }
 
-async function fetchSource(value, domains, fetchImpl = fetch, shouldRead = () => true) {
+async function fetchSource(value, domains, fetchImpl = fetch, shouldRead = () => true, sectionUpdate = null) {
   const {url,title,html} = await fetchPublisherHtml(value, domains, fetchImpl, true);
-  const dates = publicationDates(html);
+  let dates = publicationDates(html);
+  let main = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1] || html;
+  let dateEvidence;
+  if (sectionUpdate) {
+    const formsUrl = 'https://health.ec.europa.eu/medical-devices-sector/new-regulations/guidance-mdcg-endorsed-documents-and-other-guidance/pmsv-reporting-forms_en';
+    if (url !== formsUrl || sectionUpdate.indexUrl !== 'https://health.ec.europa.eu/medical-devices-sector_en' ||
+        sectionUpdate.sectionId !== 'fsca-pdf-40' || !/FSCA\s+4\.0/i.test(sectionUpdate.announcementTitle)) {
+      throw new Error('Unsupported publisher section announcement');
+    }
+    // The publisher adds the anchor ID in the browser; match the server-rendered heading text.
+    const section = main.match(/<h2\b[^>]*>\s*FSCA\s+PDF\s+4\.0\s*<\/h2>[\s\S]*?(?=<h2\b|$)/i)?.[0];
+    if (!section || !/FSCA\s+(?:PDF\s+)?4\.0/i.test(textFromHtml(section))) {
+      throw new Error('Announced FSCA section could not be verified');
+    }
+    main = section;
+    dates = [sectionUpdate.date];
+    dateEvidence = sectionUpdate;
+  }
   if (!shouldRead({url, dates})) return null;
-  const main = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1] || html;
   let text = textFromHtml(main);
   const attachmentUrl = dates.length && text.length < 200 ? commissionPdfLink(url, main) : null;
   if (attachmentUrl) text = await readCommissionPdf(attachmentUrl, fetchImpl);
   if (!title || text.length < 200) throw new Error('Source content is missing');
-  return { url, title, text, dates, attachmentUrl, sha256: createHash('sha256').update(text).digest('hex') };
+  return { url, title, text, dates, attachmentUrl, ...(dateEvidence ? {dateEvidence} : {}), sha256: createHash('sha256').update(text).digest('hex') };
 }
 function verifyEvidence(report, source, today, maxAgeDays) {
   if (report.sourceTitle !== source.title) throw new Error('Source title does not match the retrieved page');
@@ -189,7 +205,7 @@ function verifyEvidence(report, source, today, maxAgeDays) {
   if (!source.dates.includes(report.sourcePublishedDate)) throw new Error('Publication date could not be independently verified');
   const age = (Date.parse(today) - Date.parse(report.sourcePublishedDate)) / 86400000;
   if (!Number.isFinite(age) || age < 0 || age > maxAgeDays) throw new Error('Source publication is outside the requested time window');
-  return { status: 'verified', url: source.url, title: source.title, publishedDate: report.sourcePublishedDate, quote, contentSha256: source.sha256, checkedAt: new Date().toISOString(), method: 'grounded-source-fetch-and-content-review', ...(source.attachmentUrl ? { attachmentUrl: source.attachmentUrl } : {}) };
+  return { status: 'verified', url: source.url, title: source.title, publishedDate: report.sourcePublishedDate, quote, contentSha256: source.sha256, checkedAt: new Date().toISOString(), method: 'grounded-source-fetch-and-content-review', ...(source.attachmentUrl ? { attachmentUrl: source.attachmentUrl } : {}), ...(source.dateEvidence ? {dateEvidence:source.dateEvidence} : {}) };
 }
 function firestoreValue(value) {
   if (typeof value === 'string') return { stringValue: value };

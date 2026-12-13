@@ -1,4 +1,4 @@
-const { SOURCE_DOMAINS, allowedUrl, cleanUrl, fetchPublisherHtml, fetchSource } = require('./source-verification');
+const { SOURCE_DOMAINS, allowedUrl, cleanUrl, textFromHtml, fetchPublisherHtml, fetchSource } = require('./source-verification');
 
 function officialIndexes(category, today) {
   if (category === 'cyber-security') return [
@@ -7,13 +7,19 @@ function officialIndexes(category, today) {
       url: 'https://csrc.nist.gov/News/' + year, path: new RegExp('^/news/' + year + '/[^/]+/?$', 'i')
     }))
   ];
-  if (category === 'management-system') return [{
-    url: 'https://committee.iso.org/sites/tc176/home/news.html',
-    path: /^\/sites\/tc176\/home\/news\/content-left-area\/news-and-updates\/[^/]+\.html$/i
-  }];
+  if (category === 'management-system') return [
+    {
+      url: 'https://committee.iso.org/sites/tc176/home/news.html',
+      path: /^\/sites\/tc176\/home\/news\/content-left-area\/news-and-updates\/[^/]+\.html$/i
+    },
+    {
+      url: 'https://www.ukas.com/resources/latest-news/',
+      path: /^\/resources\/latest-news\/[^/]+\/$/i
+    }
+  ];
   if (category === 'product-certification') return [{
     url: 'https://health.ec.europa.eu/medical-devices-sector_en',
-    path: /^\/latest-updates\/[^/]+_en$/i,
+    path: /^(?:\/latest-updates\/[^/]+_en|\/medical-devices-sector\/new-regulations\/guidance-mdcg-endorsed-documents-and-other-guidance\/pmsv-reporting-forms_en)$/i,
     datedCards: true
   }];
   return [];
@@ -47,7 +53,7 @@ function freshDate(source, today, maxDays) {
   });
 }
 
-function cardPublicationDates(html, base, path, domains) {
+function cardPublicationEntries(html, base, path, domains) {
   const datesByUrl = new Map();
   for (const [card] of html.matchAll(/<article\b[^>]*\bclass=["'][^"']*\becl-card\b[^"']*["'][^>]*>[\s\S]*?<\/article>/gi)) {
     const links = publisherLinks(card, base, path, domains);
@@ -57,16 +63,27 @@ function cardPublicationDates(html, base, path, domains) {
     const [date] = dates;
     const parsed = new Date(date);
     if (!Number.isFinite(parsed.valueOf()) || parsed.toISOString().slice(0, 10) !== date) continue;
-    datesByUrl.set(url, !datesByUrl.has(url) || datesByUrl.get(url) === date ? date : null);
+    const titleHtml = card.match(/<div\b[^>]*\bclass=["'][^"']*\becl-content-block__title\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i)?.[1] || '';
+    const entry = {date, title:textFromHtml(titleHtml)};
+    datesByUrl.set(url, !datesByUrl.has(url) || datesByUrl.get(url)?.date === date ? entry : null);
   }
   return datesByUrl;
 }
 
-async function discoverSources({category, today, existingLinks = [], search, onlyOfficial = false, fetchImpl = fetch, log = console}) {
+async function discoverSources({category, today, existingLinks = [], search, onlyOfficial = false, preferOfficial = false, fetchImpl = fetch, log = console}) {
+  if (preferOfficial && !onlyOfficial) {
+    try {
+      const official = await discoverSources({category,today,existingLinks,onlyOfficial:true,fetchImpl,log});
+      if (official.sources.length) return official;
+    } catch (error) {
+      log.warn('  공식 목록 수집 불완전, 검색으로 보완: ' + error.message);
+    }
+  }
   const domains = SOURCE_DOMAINS[category];
   const maxDays = category === 'management-system' ? 7 : 14;
   const known = new Set(existingLinks.flatMap(link => { try { return [cleanUrl(link)]; } catch { return []; } }));
   const fetched = new Set();
+  const sectionUpdates = new Map();
   let unverifiable = 0;
   const verify = async (urls, limit, allowGrounding) => {
     const unique = [...new Set(urls)].filter(url => {
@@ -84,7 +101,7 @@ async function discoverSources({category, today, existingLinks = [], search, onl
           log.info?.('  기관 원문 발행일 확인: ' + publication.dates.join(', ') + ' — ' + publication.url);
           date = freshDate(publication, today, maxDays);
           return Boolean(date);
-        });
+        }, sectionUpdates.get(cleanUrl(url)));
         return source && {...source, date};
       } catch (error) {
         unverifiable++;
@@ -128,9 +145,14 @@ async function discoverSources({category, today, existingLinks = [], search, onl
       indexCount++;
       if (index.datedCards) {
         // Use the list date only to skip stale cards. Verify eligible dates on the original page.
-        const dates = cardPublicationDates(html, url, index.path, domains);
+        const entries = cardPublicationEntries(html, url, index.path, domains);
         const eligible = links.filter(link => {
-          const date = dates.get(link);
+          const entry = entries.get(link);
+          const date = entry?.date;
+          if (date && new URL(link).pathname.endsWith('/pmsv-reporting-forms_en') &&
+              /FSCA\s+4\.0/i.test(entry.title)) {
+            sectionUpdates.set(link, {indexUrl:url, announcementTitle:entry.title, date, sectionId:'fsca-pdf-40'});
+          }
           return !known.has(link) && (!date || Boolean(freshDate({ dates: [date] }, today, maxDays)));
         });
         if (eligible.length < links.length) log.info?.(`  공식 목록에서 이미 등록됐거나 기간이 지난 원문 ${links.length - eligible.length}건을 요청 전에 제외`);

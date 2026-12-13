@@ -26,6 +26,37 @@ test('Gemini retries honor provider cooldowns and keep search grounding enabled'
   assert.equal(result.report.skip, true);
 });
 
+test('writing uses the text model and carries the output schema through retries', async () => {
+  const schema = {type:'object',properties:{supported:{type:'boolean'}},required:['supported']};
+  let calls = 0;
+  await callGeminiWithRetry('system','prompt',false,{
+    schema,log:{warn(){}},wait:async()=>{},
+    call:async(_,__,search,model,receivedSchema)=>{
+      assert.equal(search, false);
+      assert.equal(model, 'gemini-3.1-flash-lite');
+      assert.equal(receivedSchema, schema);
+      if (++calls === 1) throw Object.assign(new Error('busy'),{status:503});
+      return {report:{supported:true}};
+    }
+  });
+  assert.equal(calls, 2);
+});
+
+test('a verified official source is discovered without depending on AI search', async () => {
+  const article = 'https://csrc.nist.gov/News/2026/new-guide';
+  const result = await discoverSources({
+    category:'cyber-security',today:'2026-12-13',preferOfficial:true,log:{warn(){}},
+    search:async()=>assert.fail('AI search should not be called for a verified official candidate'),
+    fetchImpl:async url => new Response(url === article ?
+      '<title>Official cybersecurity guide</title><meta property="article:published_time" content="2026-12-11"><main>' +
+      'The agency published an updated cybersecurity guide for public comment. '.repeat(5) + '</main>' :
+      url === 'https://csrc.nist.gov/News/2026' ? '<a href="' + article + '">New guide</a>' : '<p>No relevant links</p>',
+      {headers:{'content-type':'text/html'}})
+  });
+  assert.equal(result.reason, 'publisher index');
+  assert.deepEqual(result.sources.map(s=>s.url), [article]);
+});
+
 test('daily quotas and permanent authorization errors are not retried', async () => {
   for (const error of [
     Object.assign(new Error('quota'), {status:429, quotaMetrics:['GenerateRequestsPerDayPerProjectPerModel']}),
@@ -38,6 +69,34 @@ test('daily quotas and permanent authorization errors are not retried', async ()
     }), e=>e===error);
     assert.equal(calls, 1);
   }
+});
+
+test('a dated official FSCA announcement verifies its linked section without borrowing other page dates', async () => {
+  const list = 'https://health.ec.europa.eu/medical-devices-sector_en';
+  const forms = 'https://health.ec.europa.eu/medical-devices-sector/new-regulations/guidance-mdcg-endorsed-documents-and-other-guidance/pmsv-reporting-forms_en';
+  const announcement = 'New Field Safety Corrective Action form - FSCA 4.0 PDF mandatory from 1st April 2027';
+  const card = '<article class="ecl-card"><time datetime="2026-12-07T12:00:00Z"></time>' +
+    '<div class="ecl-content-block__title"><a href="' + forms + '#fsca-pdf-40">' + announcement + '</a></div></article>';
+  const quote = 'The FSCA 4.0 form is mandatory as from 1 April 2027.';
+  const html = '<title>PMSV reporting forms</title><meta property="article:published_time" content="2020-01-01"><main>' +
+    '<h2>MIR form updated 7 May 2026</h2><p>Unrelated MIR guidance.</p>' +
+    '<h2>FSCA PDF 4.0</h2><p>' + (quote + ' ').repeat(5) + '</p>' +
+    '<h2>Other forms</h2><p>Unrelated templates.</p></main>';
+  const discover = body => discoverSources({
+    category:'product-certification',today:'2026-12-13',onlyOfficial:true,log:{warn(){}},
+    fetchImpl:async url => new Response(url === list ? card : body, {headers:{'content-type':'text/html'}})
+  });
+  const result = await discover(html);
+  assert.equal(result.sources.length, 1);
+  const source = result.sources[0];
+  assert.equal(source.date, '2026-12-07');
+  assert.deepEqual(source.dates, ['2026-12-07']);
+  assert.equal(source.text.includes('MIR'), false);
+  assert.equal(source.text.includes('Other forms'), false);
+  assert.equal(source.dateEvidence.indexUrl, list);
+  const verification = verifyEvidence({sourceTitle:source.title,sourcePublishedDate:source.date,sourceQuote:quote},source,'2026-12-13',14);
+  assert.equal(verification.dateEvidence.announcementTitle, announcement);
+  await assert.rejects(discover(html.replace('<h2>FSCA PDF 4.0</h2>', '<h2>Other guidance</h2>')), /Discovery incomplete/);
 });
 
 test('irrelevant articles never hide incomplete source retrieval', async () => {
@@ -506,10 +565,11 @@ for (const category of ['management-system', 'product-certification', 'cyber-sec
       let reviews = 0;
       const report = await generateCategoryReport(category, '2026-11-09', '', [], {
         discover: async () => ({reason: 'publisher index', sources: [source]}),
-        ask: async (_, payload, useSearch) => {
+        ask: async (_, payload, useSearch, options) => {
           assert.equal(useSearch, false);
           const data = JSON.parse(payload);
           if (data.report) {
+            assert.equal(options.schema.properties.translationAccurate.type, 'boolean');
             reviews++;
             assert.equal(data.report.sourceQuote, source.text);
             if (rejection === 'translation' && reviews === 1) {
@@ -518,6 +578,7 @@ for (const category of ['management-system', 'product-certification', 'cyber-sec
             return {report: {supported: true, translationAccurate: true, issues: []}};
           }
           drafts++;
+          assert.ok(options.schema.anyOf.some(branch=>branch.required.includes('sourceQuoteNumber')));
           if (rejection === 'json' && drafts === 1) {
             throw Object.assign(new Error('Gemini returned an invalid report JSON'), {code: 'INVALID_REPORT_JSON'});
           }
